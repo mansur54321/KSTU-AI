@@ -1,17 +1,17 @@
 (function initKstuConfig(root) {
     const CONFIG = {
         MODELS: [
-            'gemini-3.8-flash',
+            'gemini-4-hydrogen',
             'gemini-3.5-flash-lite'
         ],
         MODELS_PRO: [
-            'gemini-4-argon'
+            'gemini-4-neon'
         ],
         MODELS_PRO_FALLBACK: [
-            'gemini-3.8-flash',
+            'gemini-4-hydrogen',
             'gemini-3.5-flash-lite'
         ],
-        VALIDATION_MODEL: 'gemini-3.8-flash',
+        VALIDATION_MODEL: 'gemini-4-hydrogen',
         API_BASE_URL: 'https://generativelanguage.googleapis.com/v1beta/models/',
         GITHUB_REPO: 'mansur54321/KSTU-AI',
         GITHUB_API: 'https://api.github.com/repos/',
@@ -26,6 +26,14 @@ qoa9oxnCkWkX2Wig3hNapvjmIOXmmcny1fuKUFjQAgUU+HshcmieglpoZlEWxIS+
 d4dtJcr2ZSYPaxL7PV43h8sHjLFVwzMiK/CvjApCXDoW/z2zz1AxZoUsFJ4quZQn
 XQIDAQAB
 -----END PUBLIC KEY-----`,
+        TIMEOUTS: {
+            PRO_MS: 240000,
+            DEFAULT_MS: 120000,
+            VALIDATION_MS: 15000,
+            CACHE_MS: 5000,
+            UPDATE_MS: 10000,
+            STATS_MS: 3000
+        },
         RETRY: {
             MAX_ATTEMPTS: 3,
             BASE_DELAY_MS: 1000,

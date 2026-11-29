@@ -3,71 +3,79 @@
 <head>
   <meta charset="UTF-8">
   <link rel="stylesheet" href="popup.css">
-  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
 </head>
 <body>
 
   <div id="update-banner" class="update-banner hidden">
-    <i class="fas fa-arrow-up"></i>
-    <span id="update-text">Обновление доступно</span>
-    <a id="update-link" href="#" target="_blank">Скачать</a>
+    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l-7 7h4v9h6v-9h4z"/></svg>
+    <span id="update-text" data-i18n="update.available">Обновление доступно</span>
+    <a id="update-link" href="#" target="_blank" rel="noopener noreferrer" data-i18n="update.download">Скачать</a>
   </div>
 
   <div id="main-view">
     <div class="header">
       <div class="logo">
-        <i class="fas fa-shield-alt logo-icon"></i>
+        <svg class="icon logo-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm-1.06 13.54L7.4 12l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41-5.64 5.66z"/></svg>
         <span>adguard</span>
       </div>
       <div class="icons">
-        <i class="fas fa-sync-alt" id="refresh-stats" title="Refresh"></i>
-        <i class="fas fa-cog" id="open-settings" title="Settings"></i>
+        <button type="button" class="icon-btn" id="refresh-stats" title="Обновить" data-i18n-title="popup.refresh">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="open-settings" title="Настройки" data-i18n-title="popup.settings">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96a7.03 7.03 0 00-1.62-.94l-.36-2.54a.48.48 0 00-.48-.41h-3.84a.48.48 0 00-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 00-.59.22L2.74 8.87a.48.48 0 00.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 00-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1112 8.4a3.6 3.6 0 010 7.2z"/></svg>
+        </button>
       </div>
     </div>
 
     <div class="status-container">
       <div class="site-name" id="current-site">google.com</div>
-      <div class="status-text" id="status-text">Protection is enabled</div>
-      
+      <div class="status-text" id="status-text" data-i18n="popup.protection.enabled">Защита включена</div>
+
       <div class="blocked-count">
         <span id="solve-count">0</span>
-        <span class="label">ads blocked</span>
+        <span class="label" id="ads-blocked-label" data-i18n="popup.adsBlocked">заблокировано</span>
       </div>
 
       <div class="toggle-wrapper">
-        <div class="toggle-circle" id="master-switch">
-          <i class="fas fa-check"></i>
+        <div class="toggle-circle" id="master-switch" role="button" tabindex="0" aria-pressed="true">
+          <svg class="icon icon-lg" id="master-icon-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+          <svg class="icon icon-lg hidden" id="master-icon-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42A6.92 6.92 0 0119 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.16.98-4.08 2.58-5.41L6.17 5.17A8.932 8.932 0 003 12a9 9 0 0018 0c0-2.74-1.23-5.18-3.17-6.83z"/></svg>
         </div>
       </div>
     </div>
 
     <div class="rate-limit-bar" id="rate-limit-section">
       <div class="rate-info">
-        <i class="fas fa-bolt"></i>
+        <svg class="icon icon-xs bolt-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></svg>
         <span id="rate-limit-text">Лимитов: 0</span>
       </div>
     </div>
-    
+
     <div class="footer">
-      <span id="version-text">v3.3.0</span>
-      <div class="os-icons">
-        <i class="fab fa-windows"></i>
+      <span id="version-text"></span>
+      <div class="os-icons" aria-hidden="true">
+        <svg class="icon icon-xs" viewBox="0 0 24 24"><path d="M3 5.55L10.35 4.5v7.1H3V5.55zm0 12.9l7.35 1.05v-7.1H3v6.05zm8.25 1.18L21 21v-8.6h-9.75v7.23zm0-15.26v7.23H21V3l-9.75 1.37z"/></svg>
       </div>
     </div>
   </div>
 
   <div id="settings-view" style="display: none;">
     <div class="header">
-      <div class="logo" id="back-to-main" style="cursor: pointer;">
-        <i class="fas fa-arrow-left"></i> Настройки
-      </div>
+      <button type="button" class="logo back-btn" id="back-to-main">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        <span data-i18n="popup.settings">Настройки</span>
+      </button>
     </div>
-    
+
     <div class="settings-content">
-      <div class="section-title">ПОВЕДЕНИЕ</div>
-      
+      <div class="section-title" data-i18n="popup.behavior">ПОВЕДЕНИЕ</div>
+
       <div class="setting-row">
-        <span><i class="fas fa-mouse-pointer"></i> Автоклик ответа</span>
+        <span class="setting-label">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.64 21.97a.99.99 0 01-1.33-.47l-2.18-4.74-2.51 2.02c-.17.14-.38.22-.62.22a1 1 0 01-1-1V3a1 1 0 011-1c.24 0 .47.09.64.23l.01-.01 11.49 9.64a1.001 1.001 0 01-.44 1.75l-3.16.62 2.2 4.73c.26.5.02 1.09-.48 1.32l-3.62 1.69z"/></svg>
+          <span data-i18n="popup.autoClick">Автоклик ответа</span>
+        </span>
         <label class="toggle-switch">
           <input type="checkbox" id="cfg-autoclick">
           <span class="slider"></span>
@@ -75,7 +83,10 @@
       </div>
 
       <div class="setting-row">
-        <span><i class="fas fa-eye"></i> Показывать маркер</span>
+        <span class="setting-label">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
+          <span data-i18n="popup.showMarker">Показывать маркер</span>
+        </span>
         <label class="toggle-switch">
           <input type="checkbox" id="cfg-marker">
           <span class="slider"></span>
@@ -83,7 +94,10 @@
       </div>
 
       <div class="setting-row">
-        <span><i class="fas fa-crown"></i> Pro ключ</span>
+        <span class="setting-label">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/></svg>
+          <span data-i18n="popup.proKey">Pro ключ</span>
+        </span>
         <label class="toggle-switch">
           <input type="checkbox" id="cfg-pro-models">
           <span class="slider"></span>
@@ -91,64 +105,87 @@
       </div>
 
       <div class="setting-row" id="cfg-fast-mode-row" style="display: none;">
-        <span><i class="fas fa-bolt"></i> Fast режим</span>
+        <span class="setting-label">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></svg>
+          <span data-i18n="popup.fastMode">Fast режим</span>
+        </span>
         <label class="toggle-switch">
           <input type="checkbox" id="cfg-fast-mode">
           <span class="slider"></span>
         </label>
       </div>
 
-      <div class="section-title" style="margin-top: 15px;">ЯЗЫК</div>
+      <div class="model-pill" id="active-model-pill">
+        <span class="model-pill-label" data-i18n="popup.activeModel">Модель</span>
+        <span class="model-pill-value" id="active-model-value">Gemini 4 Hydrogen</span>
+      </div>
+
+      <div class="section-title" style="margin-top: 15px;" data-i18n="popup.languageSection">ЯЗЫК</div>
       <div class="setting-row">
-        <span><i class="fas fa-globe"></i> Язык</span>
+        <span class="setting-label">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
+          <span data-i18n="popup.language">Язык</span>
+        </span>
         <select id="cfg-language" class="select-input">
           <option value="ru">Русский</option>
           <option value="en">English</option>
         </select>
       </div>
 
-      <div class="section-title" style="margin-top: 15px;">API КЛЮЧИ (GEMINI)</div>
-      <div style="font-size:10px;color:#888;margin-bottom:4px;">Поддерживаются ключи AIzaSy... и AQ.Ab8RN6...</div>
-      <textarea id="apiKeysInput" placeholder="Ключи (по одному на строку)..." wrap="off" spellcheck="false"></textarea>
-      
+      <div class="section-title" style="margin-top: 15px;" data-i18n="popup.apiKeys">API КЛЮЧИ (GEMINI)</div>
+      <div class="hint-text" data-i18n="popup.apiKeysHint">Поддерживаются ключи AIzaSy... и AQ....</div>
+      <textarea id="apiKeysInput" placeholder="Ключи (по одному на строку)..." data-i18n-placeholder="popup.apiKeysPlaceholder" wrap="off" spellcheck="false"></textarea>
+
       <div class="key-meter">
         <div class="progress-bg"><div class="progress-fill" id="keyProgress"></div></div>
         <div class="key-count" id="keyCountText">0 ключей</div>
       </div>
 
       <div class="btn-group">
-        <button id="save-keys" class="adg-btn primary">Сохранить</button>
-        <button id="check-keys" class="adg-btn secondary">Проверить</button>
+        <button type="button" id="save-keys" class="adg-btn primary" data-i18n="popup.save">Сохранить</button>
+        <button type="button" id="check-keys" class="adg-btn secondary" data-i18n="popup.check">Проверить</button>
       </div>
 
       <div id="check-results"></div>
       <div id="status-msg"></div>
 
-      <div class="section-title" style="margin-top: 20px;">РЕЗЕРВНАЯ КОПИЯ</div>
+      <div class="section-title" style="margin-top: 18px;" data-i18n="popup.cacheSection">ЛОКАЛЬНЫЙ КЕШ</div>
+      <div class="cache-section">
+        <span id="cache-count-text">Ответов в кеше: 0</span>
+        <button type="button" id="clear-cache" class="adg-btn secondary sm" data-i18n="popup.clearCache">Очистить</button>
+      </div>
+
+      <div class="section-title" style="margin-top: 18px;" data-i18n="popup.backup">РЕЗЕРВНАЯ КОПИЯ</div>
       <div class="btn-group">
-        <button id="export-settings" class="adg-btn secondary">
-          <i class="fas fa-download"></i> Экспорт
+        <button type="button" id="export-settings" class="adg-btn secondary">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
+          <span data-i18n="popup.export">Экспорт</span>
         </button>
-        <button id="import-settings" class="adg-btn secondary">
-          <i class="fas fa-upload"></i> Импорт
+        <button type="button" id="import-settings" class="adg-btn secondary">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14v-2H5v2zm0-10h4v6h6v-6h4l-7-7-7 7z"/></svg>
+          <span data-i18n="popup.import">Импорт</span>
         </button>
       </div>
       <input type="file" id="import-file" accept=".json" style="display: none;">
 
-      <div class="section-title" style="margin-top: 20px;">ОБНОВЛЕНИЯ</div>
+      <div class="section-title" style="margin-top: 18px;" data-i18n="popup.updatesSection">ОБНОВЛЕНИЯ</div>
       <div class="update-section">
         <div class="update-status" id="update-status">
-          <i class="fas fa-check-circle"></i>
-          <span id="update-status-text">Версия актуальна</span>
+          <span id="update-status-icon" class="update-status-icon ok" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
+          </span>
+          <span id="update-status-text" data-i18n="update.current">Версия актуальна</span>
         </div>
-        <button id="check-update" class="adg-btn secondary sm">
-          <i class="fas fa-sync-alt"></i> Проверить
+        <button type="button" id="check-update" class="adg-btn secondary sm">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+          <span data-i18n="popup.check">Проверить</span>
         </button>
       </div>
     </div>
   </div>
 
   <script src="../config.js"></script>
+  <script src="../i18n.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

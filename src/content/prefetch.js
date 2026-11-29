@@ -1,6 +1,7 @@
 class QuestionPrefetch {
-    constructor(load) {
+    constructor(load, concurrency = 3) {
         this.load = load;
+        this.concurrency = Number.isInteger(concurrency) && concurrency > 0 ? concurrency : 3;
         this.promises = new Map();
         this.queue = [];
         this.active = 0;
@@ -38,7 +39,7 @@ class QuestionPrefetch {
     }
 
     drain() {
-        while (!this.stopped && this.active < 3 && this.queue.length) {
+        while (!this.stopped && this.active < this.concurrency && this.queue.length) {
             const job = this.queue.shift();
             this.active++;
             Promise.resolve()

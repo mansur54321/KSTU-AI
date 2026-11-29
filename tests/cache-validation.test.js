@@ -265,3 +265,24 @@ test('Univer result review corrects a weak entry and fire-and-forget upload erro
     assert.equal(entry.source, 'attempt_view');
     assert.equal(storeMessages(state).length, 1);
 });
+
+test('cache miss does not rewrite local answerCache storage', async () => {
+    const { context } = createHarness();
+    let setCalls = 0;
+    const origSet = context.chrome.storage.local.set;
+    context.chrome.storage.local.set = async (values) => {
+        setCalls++;
+        return origSet(values);
+    };
+
+    const result = await lookup(context, question('Unseen question'));
+    assert.equal(result, null);
+    assert.equal(setCalls, 0);
+});
+
+test('text_input cache store ignores null or blank answers', async () => {
+    const { context, state } = createHarness();
+    await context.cacheStoreFromResult('Blank Q', [], { answer: null }, [], 'text_input');
+    await context.cacheStoreFromResult('Blank Q', [], { answer: '   ' }, [], 'text_input');
+    assert.equal(state.local.answerCache, undefined);
+});

@@ -3,13 +3,15 @@ const assert = require('node:assert/strict');
 
 const {
     normalizeCacheText,
+    imageToken,
     hashQuestion,
     cacheKeys,
     correctIdsToAnswerTexts,
     answerTextsToCurrentIds,
     pairsToTexts,
     textsToPairs,
-    entryToCurrentAnswer
+    entryToCurrentAnswer,
+    pruneCacheIfNeeded
 } = require('../src/content/cache.js');
 
 test('normalizeCacheText lowercases, trims, collapses whitespace', () => {
@@ -72,4 +74,25 @@ test('entryToCurrentAnswer maps choice by correctTexts then falls back to correc
         correct: ['B'], reason: 'cache', source: 'cache'
     });
     assert.equal(entryToCurrentAnswer({ correct: ['Z'] }, answers, 'choice'), null);
+});
+
+test('imageToken compacts data URLs into a short deterministic token', () => {
+    const dataUrl = 'data:image/png;base64,' + 'A'.repeat(2000);
+    const token1 = imageToken(dataUrl);
+    const token2 = imageToken(dataUrl);
+    const diff = imageToken('data:image/png;base64,' + 'B'.repeat(2000));
+    assert.equal(token1, token2);
+    assert.match(token1, /^data_[0-9a-f]{32}$/);
+    assert.notEqual(token1, diff);
+});
+
+test('pruneCacheIfNeeded evicts oldest unverified entries first and preserves verified entries', () => {
+    const cache = {
+        v1: { source: 'attempt_view', ts: 1 },
+        u1: { source: 'local', ts: 2 },
+        u2: { source: 'local', ts: 3 },
+        v2: { source: 'attempt_view', ts: 4 }
+    };
+    pruneCacheIfNeeded(cache, 2);
+    assert.deepEqual(Object.keys(cache).sort(), ['v1', 'v2']);
 });

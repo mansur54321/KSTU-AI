@@ -1,5 +1,10 @@
 const ANSWER_CACHE_KEY = 'answerCache';
+const MAX_CACHE_ENTRIES = 5000;
 let cacheWriteChain = Promise.resolve();
+
+function cacheLogPrefix() {
+    return typeof DEBUG_PREFIX !== 'undefined' ? DEBUG_PREFIX : '[KSTU-AI]';
+}
 
 function normalizeCacheText(value) {
     return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -31,12 +36,18 @@ async function sha256(value) {
 
 function imageToken(src) {
     if (!src) return '';
+    const raw = String(src).trim();
+    if (!raw) return '';
+    if (raw.startsWith('data:')) {
+        return 'data_' + fallbackHash(raw);
+    }
     try {
-        const url = new URL(src, location.href);
+        const base = typeof location !== 'undefined' && location?.href ? location.href : undefined;
+        const url = base ? new URL(raw, base) : new URL(raw);
         const name = url.pathname.split('/').pop() || url.pathname;
         return normalizeCacheText(name);
     } catch (e) {
-        return normalizeCacheText(src.split('/').pop() || src);
+        return normalizeCacheText(raw.split('/').pop() || raw);
     }
 }
 
@@ -184,15 +195,36 @@ async function getCache() {
     return data[ANSWER_CACHE_KEY] || {};
 }
 
+function pruneCacheIfNeeded(cache, limit = MAX_CACHE_ENTRIES) {
+    const keys = Object.keys(cache);
+    if (keys.length <= limit) return;
+    const excess = keys.length - limit;
+    // Evict unverified entries first, oldest timestamp first.
+    const sorted = keys.sort((a, b) => {
+        const aVerified = isVerifiedCacheEntry(cache[a]) ? 1 : 0;
+        const bVerified = isVerifiedCacheEntry(cache[b]) ? 1 : 0;
+        if (aVerified !== bVerified) return aVerified - bVerified;
+        return (cache[a]?.ts || 0) - (cache[b]?.ts || 0);
+    });
+    for (let i = 0; i < excess; i++) {
+        delete cache[sorted[i]];
+    }
+}
+
 async function saveCache(cache) {
+    pruneCacheIfNeeded(cache);
     await chrome.storage.local.set({ [ANSWER_CACHE_KEY]: cache });
 }
 
 function updateCache(update) {
     const write = cacheWriteChain.then(async () => {
         const cache = await getCache();
-        const result = update(cache);
-        await saveCache(cache);
+        let dirty = update.length < 2;
+        const markDirty = () => { dirty = true; };
+        const result = update(cache, markDirty);
+        if (dirty) {
+            await saveCache(cache);
+        }
         return result;
     });
     cacheWriteChain = write.catch(() => {});
@@ -236,7 +268,7 @@ async function cacheLookup(text, answers, images = [], type = 'choice') {
         if (serverEntry?.correct?.length || serverEntry?.correctTexts?.length) {
             const mapped = entryToCurrentAnswer(serverEntry, answers, type);
             if (!mapped) continue;
-            const stored = await updateCache(cache => {
+            const stored = await updateCache((cache, markDirty) => {
                 const verified = verifiedCacheAnswer(cache, keys, answers, type);
                 if (verified) return { answer: verified, fromServer: false };
                 if (isRejectedCacheAnswer(cache, keys, answers, mapped, type)) return null;
@@ -248,6 +280,7 @@ async function cacheLookup(text, answers, images = [], type = 'choice') {
                     rejectedSets: cache[primaryKey]?.rejectedSets || [],
                     ts: Date.now()
                 };
+                markDirty();
                 return { answer: mapped, entry: cache[primaryKey], fromServer: true };
             });
             if (!stored) continue;
@@ -258,7 +291,7 @@ async function cacheLookup(text, answers, images = [], type = 'choice') {
         }
     }
 
-    return updateCache(cache => {
+    return updateCache((cache, markDirty) => {
         const verified = verifiedCacheAnswer(cache, keys, answers, type);
         if (verified) return verified;
         for (const key of keys) {
@@ -268,6 +301,7 @@ async function cacheLookup(text, answers, images = [], type = 'choice') {
             if (!mapped || isRejectedCacheAnswer(cache, keys, answers, mapped, type)) continue;
             if (key !== primaryKey) {
                 cache[primaryKey] = { ...entry, correct: mapped.correct || [], rejectedSets: cache[primaryKey]?.rejectedSets || [], source: 'local_legacy', ts: Date.now() };
+                markDirty();
             }
             return mapped;
         }
@@ -282,7 +316,7 @@ async function cacheStoreFromResult(text, answers, result, images = [], type = '
     let correctTexts = [];
 
     if (type === 'text_input') {
-        if (result.answer === undefined) return;
+        if (result.answer == null || !String(result.answer).trim()) return;
         correctTexts = [String(result.answer)];
     } else if (type === 'moodle_dd') {
         if (!result.pairs?.length) return;
@@ -295,7 +329,7 @@ async function cacheStoreFromResult(text, answers, result, images = [], type = '
 
     if (!correctTexts.length) return;
     const key = await hashQuestion(text, answers, images);
-    await updateCache(cache => {
+    await updateCache((cache, markDirty) => {
         const previous = entryToCurrentAnswer(cache[key], answers, type);
         if (isVerifiedCacheEntry(cache[key]) && !isRejectedCacheAnswer(cache, [key], answers, previous, type)) return;
         if (type === 'choice' && isRejectedCacheAnswer(cache, [key], answers, { correct }, type)) return;
@@ -303,6 +337,7 @@ async function cacheStoreFromResult(text, answers, result, images = [], type = '
             correct, correctTexts, reason: result.reason || '', source: 'local',
             rejectedSets: cache[key]?.rejectedSets || [], ts: Date.now()
         };
+        markDirty();
     });
 }
 
@@ -347,7 +382,7 @@ async function applyPlatonusValidation(verdict) {
         }
     }
     if (accepted.length || rejected.length) {
-        await updateCache(cache => {
+        await updateCache((cache, markDirty) => {
             for (const question of rejected) {
                 const previous = cache[question.key] || {};
                 const rejectedSets = [...new Set([...(previous.rejectedSets || []), question.fingerprint])];
@@ -365,6 +400,7 @@ async function applyPlatonusValidation(verdict) {
                     rejectedSets: (cache[question.key]?.rejectedSets || []).filter(value => value !== question.fingerprint)
                 };
             }
+            markDirty();
         });
         counts.verified = accepted.length;
         counts.rejected = rejected.length;
@@ -427,7 +463,7 @@ function parseAttemptView() {
 async function cacheFromAttemptView() {
     const questions = parseAttemptView();
     if (!questions.length) {
-        console.log(`${DEBUG_PREFIX} No questions found on AttemptView page`);
+        console.log(`${cacheLogPrefix()} No questions found on AttemptView page`);
         return 0;
     }
     const entries = [];
@@ -436,7 +472,7 @@ async function cacheFromAttemptView() {
         const correctTexts = correctIdsToAnswerTexts(q.answers, [q.correct]);
         entries.push({ q, key, correctTexts });
     }
-    const added = await updateCache(cache => {
+    const added = await updateCache((cache, markDirty) => {
         let count = 0;
         for (const { q, key, correctTexts } of entries) {
             if (!cache[key]) count++;
@@ -446,18 +482,20 @@ async function cacheFromAttemptView() {
                 rejectedSets: (cache[key]?.rejectedSets || []).filter(value => value !== fingerprint)
             };
         }
+        markDirty();
         return count;
     });
     for (const { q, key, correctTexts } of entries) {
         serverCacheStoreByKey(key, q.text, [q.correct], 'from_results', 'attempt_view', correctTexts);
     }
-    console.log(`${DEBUG_PREFIX} Cached ${added} new answers from AttemptView (${questions.length} total)`);
+    console.log(`${cacheLogPrefix()} Cached ${added} new answers from AttemptView (${questions.length} total)`);
     return added;
 }
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         normalizeCacheText,
+        imageToken,
         sha256,
         hashQuestion,
         hashQuestionV344,
@@ -468,6 +506,7 @@ if (typeof module !== 'undefined' && module.exports) {
         pairsToTexts,
         textsToPairs,
         entryToCurrentAnswer,
+        pruneCacheIfNeeded,
         applyPlatonusValidation
     };
 }

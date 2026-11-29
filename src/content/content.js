@@ -4,12 +4,19 @@ const HOTKEY_CODE = CONFIG.HOTKEY_CODE;
 const HOTKEY_NEXT_PAGE = CONFIG.HOTKEY_NEXT_PAGE;
 const MARKER_COLOR = CONFIG.MARKER_COLOR;
 const RETRY_CONFIG = CONFIG.RETRY;
+const MAX_RETRY_ATTEMPTS = RETRY_CONFIG.MAX_ATTEMPTS || 3;
+const RETRY_BASE_DELAY_MS = RETRY_CONFIG.BASE_DELAY_MS || 1000;
+const RETRY_BACKOFF_MULTIPLIER = RETRY_CONFIG.BACKOFF_MULTIPLIER || 2;
+const BATCH_CONCURRENCY = 3;
+const IMAGE_FETCH_TIMEOUT_MS = 10000;
 const DEBUG_PREFIX = '[KSTU-AI]';
 
 function getModels(pro) {
     return new Promise((resolve) => {
         chrome.runtime.sendMessage({ action: 'get_models', pro }, (resp) => {
-            const models = resp || MODEL_POLICY.selectModels({ pro: !!pro });
+            const models = (!chrome.runtime.lastError && Array.isArray(resp) && resp.length)
+                ? resp
+                : MODEL_POLICY.selectModels({ pro: !!pro });
             console.log(`${DEBUG_PREFIX} Models loaded`, { pro: !!pro, models });
             resolve(models);
         });
@@ -19,16 +26,34 @@ function getModels(pro) {
 function getFallbackModels() {
     return new Promise((resolve) => {
         chrome.runtime.sendMessage({ action: 'get_fallback_models' }, (resp) => {
-            resolve(resp || MODEL_POLICY.getFallbackModels());
+            const models = (!chrome.runtime.lastError && Array.isArray(resp) && resp.length)
+                ? resp
+                : MODEL_POLICY.getFallbackModels();
+            resolve(models);
         });
     });
 }
 
-let currentKeyIndex = 0;
+async function loadApiKeys() {
+    const local = await chrome.storage.local.get(['geminiApiKeys']);
+    if (Array.isArray(local.geminiApiKeys) && local.geminiApiKeys.length) {
+        return local.geminiApiKeys;
+    }
+    const legacy = await chrome.storage.sync.get(['geminiApiKeys']);
+    if (Array.isArray(legacy.geminiApiKeys) && legacy.geminiApiKeys.length) {
+        await chrome.storage.local.set({ geminiApiKeys: legacy.geminiApiKeys });
+        await chrome.storage.sync.remove('geminiApiKeys');
+        return legacy.geminiApiKeys;
+    }
+    return [];
+}
+
 let isExtensionEnabled = true;
 let isProcessingSingle = false;
 let isProcessingBatch = false;
 let isAutoAdvancing = false;
+let isSiteUnlocked = false;
+let isObservingPlatonusResults = false;
 let platonusPrefetch = null;
 let platonusPrefetchEpoch = 0;
 let requestCounter = 0;
@@ -47,8 +72,17 @@ async function checkEnabled() {
 }
 
 let stealthNotification = null;
+let notifyHideTimer = null;
+let notifyRemoveTimer = null;
+
+function clearStealthNotifyTimers() {
+    if (notifyHideTimer) { clearTimeout(notifyHideTimer); notifyHideTimer = null; }
+    if (notifyRemoveTimer) { clearTimeout(notifyRemoveTimer); notifyRemoveTimer = null; }
+}
 
 function showStealthNotify(message, type = 'info', duration = 2500) {
+    if (!document.body) return;
+    clearStealthNotifyTimers();
     if (stealthNotification) stealthNotification.remove();
 
     const colors = {
@@ -59,12 +93,13 @@ function showStealthNotify(message, type = 'info', duration = 2500) {
     };
     const style = colors[type] || colors.info;
 
-    stealthNotification = document.createElement('div');
-    stealthNotification.className = 'ai-stealth-notify';
+    const currentNode = document.createElement('div');
+    stealthNotification = currentNode;
+    currentNode.className = 'ai-stealth-notify';
     const messageSpan = document.createElement('span');
     messageSpan.textContent = message;
-    stealthNotification.appendChild(messageSpan);
-    stealthNotification.style.cssText = `
+    currentNode.appendChild(messageSpan);
+    currentNode.style.cssText = `
         position:fixed;bottom:15px;right:15px;
         background:${style.bg};color:rgba(200,200,200,0.7);
         padding:8px 12px;border-radius:4px;border-left:2px solid ${style.border};
@@ -72,34 +107,31 @@ function showStealthNotify(message, type = 'info', duration = 2500) {
         z-index:2147483647;pointer-events:none;max-width:220px;
         opacity:0;transform:translateY(10px);transition:all 0.2s ease;
     `;
-    document.body.appendChild(stealthNotification);
+    document.body.appendChild(currentNode);
     requestAnimationFrame(() => {
-        stealthNotification.style.opacity = '1';
-        stealthNotification.style.transform = 'translateY(0)';
+        if (stealthNotification !== currentNode) return;
+        currentNode.style.opacity = '1';
+        currentNode.style.transform = 'translateY(0)';
     });
-    setTimeout(() => {
-        if (stealthNotification) {
-            stealthNotification.style.opacity = '0';
-            setTimeout(() => stealthNotification?.remove(), 200);
-        }
+    notifyHideTimer = setTimeout(() => {
+        notifyHideTimer = null;
+        if (stealthNotification !== currentNode) return;
+        currentNode.style.opacity = '0';
+        notifyRemoveTimer = setTimeout(() => {
+            notifyRemoveTimer = null;
+            if (stealthNotification === currentNode) stealthNotification = null;
+            currentNode.remove();
+        }, 200);
     }, duration);
 }
 
-function getStudentName() {
-    try {
-        const el = document.querySelector('.userbutton .usertext') ||
-            document.querySelector('.logininfo a') ||
-            document.querySelector('.dropdown-user .fw-semibold') ||
-            document.querySelector('.username') || document.querySelector('#username_logged_in');
-        if (el) return el.innerText.trim();
-    } catch (e) { }
-    return "Аноним";
-}
-
 let statusIndicator = null;
+let statusHideTimer = null;
 
 function showStatus(msg, color = 'default') {
-    if (!statusIndicator) {
+    if (!document.body) return;
+    if (statusHideTimer) { clearTimeout(statusHideTimer); statusHideTimer = null; }
+    if (!statusIndicator || !statusIndicator.isConnected) {
         statusIndicator = document.createElement('div');
         statusIndicator.className = 'ai-status-indicator';
         statusIndicator.style.cssText = `
@@ -118,20 +150,31 @@ function showStatus(msg, color = 'default') {
 }
 
 function hideStatus() {
-    if (statusIndicator) setTimeout(() => { if (statusIndicator) statusIndicator.style.display = 'none'; }, 4000);
+    if (statusHideTimer) { clearTimeout(statusHideTimer); statusHideTimer = null; }
+    if (statusIndicator) {
+        const indicator = statusIndicator;
+        statusHideTimer = setTimeout(() => {
+            statusHideTimer = null;
+            if (statusIndicator === indicator) indicator.style.display = 'none';
+        }, 4000);
+    }
 }
 
 function unlockSite() {
+    if (isSiteUnlocked) return;
+    isSiteUnlocked = true;
     const style = document.createElement('style');
     style.id = 'ai-unlock-style';
     style.textContent = '*{-webkit-user-select:text!important;-moz-user-select:text!important;user-select:text!important;pointer-events:auto!important}';
-    if (!document.getElementById('ai-unlock-style')) document.head.appendChild(style);
+    if (!document.getElementById('ai-unlock-style') && document.head) document.head.appendChild(style);
     ['contextmenu', 'copy', 'cut', 'paste', 'selectstart', 'mousedown', 'mouseup'].forEach(evt => {
         window.addEventListener(evt, (e) => { e.stopPropagation(); }, true);
     });
 }
 
 function cleanupAIElements() {
+    clearStealthNotifyTimers();
+    if (statusHideTimer) { clearTimeout(statusHideTimer); statusHideTimer = null; }
     document.querySelectorAll('.ai-stealth-badge,.ai-marker,.ai-status-indicator,.ai-stealth-notify').forEach(el => el.remove());
     statusIndicator = null;
     stealthNotification = null;
@@ -140,25 +183,54 @@ function cleanupAIElements() {
 window.addEventListener('beforeunload', cleanupAIElements);
 let lastUrl = location.href;
 const urlObserver = new MutationObserver(() => {
-    if (location.href !== lastUrl) { lastUrl = location.href; cleanupAIElements(); }
+    if (location.href !== lastUrl) {
+        lastUrl = location.href;
+        cleanupAIElements();
+        platonusPrefetchEpoch++;
+        platonusPrefetch?.queue.stop();
+        platonusPrefetch = null;
+    }
 });
-urlObserver.observe(document.body, { childList: true, subtree: true });
+if (document.body) {
+    urlObserver.observe(document.body, { childList: true, subtree: true });
+}
 
 async function processImageSource(url) {
     if (!url) return null;
+    const raw = String(url).trim();
+    if (!raw) return null;
     try {
-        if (url.startsWith('data:')) {
-            const comma = url.indexOf(',');
-            return { inline_data: { mime_type: 'image/jpeg', data: url.substring(comma + 1) } };
+        if (raw.startsWith('data:')) {
+            const match = raw.match(/^data:([^;,]+);base64,(.+)$/i);
+            if (!match) return null;
+            const mime = match[1].toLowerCase();
+            if (mime === 'image/svg+xml' || !mime.startsWith('image/')) return null;
+            return { inline_data: { mime_type: mime, data: match[2] } };
         }
-        const response = await fetch(url);
-        if (!response.ok) throw new Error('Fetch error');
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort('timeout'), IMAGE_FETCH_TIMEOUT_MS);
+        let response;
+        try {
+            response = await fetch(raw, { signal: controller.signal });
+        } finally {
+            clearTimeout(timeoutId);
+        }
+        if (!response.ok) throw new Error(`Fetch error: ${response.status}`);
         const blob = await response.blob();
-        let validMime = blob.type;
-        if (!validMime || validMime === 'application/octet-stream') validMime = 'image/jpeg';
-        return new Promise((resolve) => {
+        let validMime = (blob.type || '').split(';')[0].trim().toLowerCase();
+        if (validMime === 'image/svg+xml') return null;
+        if (!validMime || validMime === 'application/octet-stream' || !validMime.startsWith('image/')) {
+            validMime = 'image/jpeg';
+        }
+        return await new Promise((resolve) => {
             const reader = new FileReader();
-            reader.onloadend = () => resolve({ inline_data: { mime_type: validMime, data: reader.result.split(',')[1] } });
+            reader.onloadend = () => {
+                if (typeof reader.result !== 'string') return resolve(null);
+                const comma = reader.result.indexOf(',');
+                if (comma === -1) return resolve(null);
+                resolve({ inline_data: { mime_type: validMime, data: reader.result.slice(comma + 1) } });
+            };
+            reader.onerror = () => resolve(null);
             reader.readAsDataURL(blob);
         });
     } catch (e) { return null; }
@@ -167,19 +239,22 @@ async function processImageSource(url) {
 async function getAnnotatedMap(bgImg, dropzones) {
     if (!bgImg) return null;
     try {
+        const bgRect = bgImg.getBoundingClientRect();
+        const renderWidth = bgImg.offsetWidth || bgRect.width;
+        const renderHeight = bgImg.offsetHeight || bgRect.height;
+        if (!renderWidth || !renderHeight) return await getScreenshotFallback(bgImg, dropzones);
+
         const canvas = document.createElement('canvas');
-        canvas.width = bgImg.naturalWidth || bgImg.width || 800;
-        canvas.height = bgImg.naturalHeight || bgImg.height || 600;
+        canvas.width = bgImg.naturalWidth || renderWidth || 800;
+        canvas.height = bgImg.naturalHeight || renderHeight || 600;
         const ctx = canvas.getContext('2d');
         try {
-            bgImg.crossOrigin = "anonymous";
             ctx.drawImage(bgImg, 0, 0, canvas.width, canvas.height);
         } catch (corsError) {
             return await getScreenshotFallback(bgImg, dropzones);
         }
-        const scaleX = canvas.width / bgImg.offsetWidth;
-        const scaleY = canvas.height / bgImg.offsetHeight;
-        const bgRect = bgImg.getBoundingClientRect();
+        const scaleX = canvas.width / renderWidth;
+        const scaleY = canvas.height / renderHeight;
         ctx.font = "bold 60px Arial";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
@@ -209,6 +284,7 @@ async function getScreenshotFallback(bgImg, dropzones) {
         });
         if (!resp?.dataUrl) return null;
         const bgRect = bgImg.getBoundingClientRect();
+        if (!bgRect.width || !bgRect.height) return null;
         const dpr = window.devicePixelRatio || 1;
         const cropCanvas = document.createElement('canvas');
         cropCanvas.width = bgRect.width * dpr;
@@ -256,6 +332,7 @@ function extractQuestions() {
         moodleQuestions.forEach((el, i) => {
             if (el.classList.contains('description')) return;
             const textEl = el.querySelector('.qtext');
+            const qImages = Array.from(el.querySelectorAll('.qtext img')).map(img => img.src).filter(Boolean);
             const fillInput = el.querySelector('.shortanswer input[type="text"]') ||
                 el.querySelector('.essay textarea') ||
                 el.querySelector('.shortanswer textarea');
@@ -263,7 +340,7 @@ function extractQuestions() {
                 questions.push({
                     type: 'text_input', platform: 'moodle', number: i + 1,
                     text: textEl.innerText.trim(),
-                    images: Array.from(el.querySelectorAll('.qtext img')).map(img => img.src).filter(Boolean),
+                    images: qImages,
                     inputElement: fillInput, domElement: el
                 });
                 return;
@@ -274,8 +351,8 @@ function extractQuestions() {
             if (bgImg && dropzones.length > 0) {
                 const seen = new Set();
                 el.querySelectorAll('.draghome:not(.dragplaceholder)').forEach(d => {
-                    let imgSrc = d.tagName === 'IMG' ? d.src : d.querySelector('img')?.src;
-                    let text = d.innerText.trim();
+                    const imgSrc = d.tagName === 'IMG' ? d.src : d.querySelector('img')?.src;
+                    const text = d.innerText.trim();
                     const contentKey = text + (imgSrc || "");
                     if (!seen.has(contentKey) && (text || imgSrc)) {
                         seen.add(contentKey);
@@ -288,26 +365,35 @@ function extractQuestions() {
                     bgImgElement: bgImg, dropzones, answers, domElement: el
                 });
             } else {
-                const options = el.querySelectorAll('.answer div, .answer li, table.answer tr');
-                options.forEach((opt, idx) => {
-                    const label = opt.querySelector('label');
+                const directOptions = el.querySelectorAll('.answer > div, .answer > li, table.answer tr');
+                const options = directOptions.length > 0
+                    ? directOptions
+                    : el.querySelectorAll('.answer div, .answer li');
+                const seenInputs = new Set();
+                options.forEach(opt => {
                     const input = opt.querySelector('input[type="radio"], input[type="checkbox"]');
-                    if (input || label) {
-                        const txt = opt.innerText.trim();
-                        const img = opt.querySelector('img')?.src;
-                        const targetEl = input || label || opt;
-                        answers.push({
-                            id: String.fromCharCode(65 + idx), text: txt, imgSrc: img,
-                            element: targetEl, textElement: opt
-                        });
+                    const label = opt.querySelector('label');
+                    if (!input && !label) return;
+                    if (input) {
+                        if (seenInputs.has(input)) return;
+                        seenInputs.add(input);
                     }
+                    const txt = opt.innerText.trim();
+                    const img = opt.querySelector('img')?.src;
+                    if (!txt && !img) return;
+                    const targetEl = input || label || opt;
+                    answers.push({
+                        id: String.fromCharCode(65 + answers.length), text: txt, imgSrc: img,
+                        element: targetEl, textElement: opt
+                    });
                 });
                 if (answers.length > 0) {
+                    const hasCheckboxes = answers.some(a => a.element?.type === 'checkbox');
                     questions.push({
                         type: 'choice', platform: 'moodle', number: i + 1,
                         text: textEl ? textEl.innerText.trim() : "Question",
-                        images: [], answers,
-                        isMultiSelect: el.classList.contains('multichoice'), domElement: el
+                        images: qImages, answers,
+                        isMultiSelect: hasCheckboxes, domElement: el
                     });
                 }
             }
@@ -321,17 +407,29 @@ function extractQuestions() {
         const qImages = [];
         platonusWrapper.querySelectorAll('img').forEach(img => { if (img.src) qImages.push(img.src); });
         const answers = [];
-        document.querySelectorAll('.table-question tbody tr, .answer-variant').forEach((row, idx) => {
-            const letterId = String.fromCharCode(65 + idx);
+        document.querySelectorAll('.table-question tbody tr, .answer-variant').forEach((row) => {
             const input = row.querySelector('input');
             const cells = row.querySelectorAll('td');
             const textContainer = cells.length > 1 ? cells[1] : row.querySelector('label');
             if (input && textContainer) {
-                answers.push({ id: letterId, variantId: input.value, text: textContainer.innerText.trim(), imgSrc: textContainer.querySelector('img')?.src, element: input, textElement: textContainer });
+                answers.push({
+                    id: String.fromCharCode(65 + answers.length),
+                    variantId: input.value,
+                    text: textContainer.innerText.trim(),
+                    imgSrc: textContainer.querySelector('img')?.src,
+                    element: input,
+                    textElement: textContainer
+                });
             }
         });
         if (answers.length > 0) {
-            questions.push({ type: 'choice', platform: 'platonus', questionId: answers[0].element.name.replace(/^question/, ''), text, images: qImages, answers, isMultiSelect: answers.some(answer => answer.element.type === 'checkbox'), domElement: platonusWrapper });
+            questions.push({
+                type: 'choice', platform: 'platonus',
+                questionId: (answers[0].element.name || '').replace(/^question/, ''),
+                text, images: qImages, answers,
+                isMultiSelect: answers.some(answer => answer.element.type === 'checkbox'),
+                domElement: platonusWrapper
+            });
         }
     }
 
@@ -349,11 +447,23 @@ function extractQuestions() {
                     const textDiv = row.querySelector('.text');
                     const input = row.querySelector('input');
                     if (label && input) {
-                        answers.push({ id: label.innerText.replace('.', '').trim(), text: textDiv ? textDiv.innerText.trim() : '', imgSrc: textDiv?.querySelector('img')?.src, element: input, textElement: label });
+                        answers.push({
+                            id: label.innerText.replace('.', '').trim(),
+                            text: textDiv ? textDiv.innerText.trim() : '',
+                            imgSrc: textDiv?.querySelector('img')?.src,
+                            element: input,
+                            textElement: label
+                        });
                     }
                 });
                 if (answers.length > 0) {
-                    questions.push({ type: 'choice', platform: 'univer', number: i + 1, text: textElem ? textElem.innerText.trim() : "Q", images: qImages, answers, isMultiSelect: answerTable.dataset.qtype === '2', domElement: table });
+                    questions.push({
+                        type: 'choice', platform: 'univer', number: i + 1,
+                        text: textElem ? textElem.innerText.trim() : "Q",
+                        images: qImages, answers,
+                        isMultiSelect: answerTable.dataset.qtype === '2' || answers.some(a => a.element?.type === 'checkbox'),
+                        domElement: table
+                    });
                 }
             }
         });
@@ -413,6 +523,14 @@ async function askGeminiViaBackground(parts, apiKeys, models, requestId) {
     });
 }
 
+function isFatalApiError(error) {
+    const msg = error?.message || String(error);
+    // 400/401/403, invalid API key, invalid payload, or dead extension context:
+    // retrying or falling back will not help.
+    // 404 (model unavailable on tier), 408 (timeout), 429 (model quota), 5xx can still fall back.
+    return /HTTP 40[013]\b|API_KEY_INVALID|INVALID_ARGUMENT|PERMISSION_DENIED|invalid.*key|API key|No API keys|Extension context is not available/i.test(msg);
+}
+
 async function askGeminiWithRetry(parts, apiKeys, models, requestId, attempt = 1) {
     try {
         console.log(`${DEBUG_PREFIX} Sending Gemini request ${requestId} attempt ${attempt}`, {
@@ -423,18 +541,22 @@ async function askGeminiWithRetry(parts, apiKeys, models, requestId, attempt = 1
         });
         return await askGeminiViaBackground(parts, apiKeys, models, requestId);
     } catch (error) {
-        const isRateLimit = /HTTP 429|rate.*limit|RESOURCE_EXHAUSTED/i.test(error.message);
+        const msg = error?.message || String(error);
+        const isRateLimit = /HTTP 429|rate.*limit|RESOURCE_EXHAUSTED/i.test(msg);
+        const isModelNotFound = /HTTP 404\b|model_not_found/i.test(msg);
         console.warn(`${DEBUG_PREFIX} Gemini attempt failed ${stringifyLog({
             requestId,
             attempt,
             models,
             keysCount: apiKeys.length,
-            error: error.message
+            error: msg
         })}`);
-        if (isRateLimit) throw error;
-        if (attempt < RETRY_CONFIG.maxAttempts) {
-            const isTimeout = error.message.toLowerCase().includes('timeout');
-            const delay = isTimeout ? 10000 : RETRY_CONFIG.baseDelay * Math.pow(RETRY_CONFIG.backoffMultiplier, attempt - 1);
+        if (isRateLimit || isModelNotFound || isFatalApiError(error)) throw error;
+        if (attempt < MAX_RETRY_ATTEMPTS) {
+            const isTimeout = msg.toLowerCase().includes('timeout');
+            const delay = isTimeout
+                ? 10000
+                : RETRY_BASE_DELAY_MS * Math.pow(RETRY_BACKOFF_MULTIPLIER, attempt - 1);
             showStatus('...', 'orange');
             await sleep(delay);
             return askGeminiWithRetry(parts, apiKeys, models, requestId, attempt + 1);
@@ -443,22 +565,72 @@ async function askGeminiWithRetry(parts, apiKeys, models, requestId, attempt = 1
     }
 }
 
-function isFatalApiError(error) {
-    const msg = error?.message || String(error);
-    // 400/401/403 = bad request or bad key: retrying other models/keys already
-    // happened in the background, so falling back again only wastes quota.
-    return /HTTP 4(0[0-9]|1[0-9]|29)\b|INVALID_ARGUMENT|PERMISSION_DENIED|invalid.*key|API key/i.test(msg);
-}
-
 async function askGeminiWithProFallback(parts, apiKeys, models, requestId) {
     try {
         return await askGeminiWithRetry(parts, apiKeys, models, requestId);
     } catch (error) {
         if (isFatalApiError(error)) throw error;
         const fallbackModels = await getFallbackModels();
-        console.warn(`${DEBUG_PREFIX} Pro failed, using fallback ${stringifyLog({ requestId, error: error.message, fallbackModels })}`);
-        return askGeminiWithRetry(parts, apiKeys, fallbackModels, `${requestId}-fallback`);
+        const remainingFallback = fallbackModels.filter(model => !models.includes(model));
+        if (!remainingFallback.length) throw error;
+        console.warn(`${DEBUG_PREFIX} Primary model failed, using fallback ${stringifyLog({ requestId, error: error.message, fallbackModels: remainingFallback })}`);
+        return askGeminiWithRetry(parts, apiKeys, remainingFallback, `${requestId}-fallback`);
     }
+}
+
+function normalizeChoiceId(value) {
+    return String(value ?? '')
+        .trim()
+        .replace(/^([A-Za-zА-Яа-яЁё0-9]+)[.)\]:]\s*$/, '$1')
+        .trim();
+}
+
+function matchChoiceAnswers(answers, rawCorrect, { strictId = false } = {}) {
+    if (!Array.isArray(answers) || !answers.length || !Array.isArray(rawCorrect) || !rawCorrect.length) {
+        return [];
+    }
+    const matched = new Set();
+    const answerIdsLower = new Set(answers.map(a => String(a.id || '').trim().toLowerCase()).filter(Boolean));
+
+    for (const raw of rawCorrect) {
+        const rawStr = String(raw ?? '').trim();
+        if (!rawStr) continue;
+        const cleanId = normalizeChoiceId(rawStr);
+        const cleanIdLower = cleanId.toLowerCase();
+
+        // 1. Exact ID match (case-insensitive)
+        const idMatches = answers.filter(a => String(a.id || '').trim().toLowerCase() === cleanIdLower);
+        if (idMatches.length > 0) {
+            idMatches.forEach(a => matched.add(a));
+            continue;
+        }
+
+        if (strictId) continue;
+
+        // 2. Exact normalized text match (when model returned answer text instead of letter)
+        const normalizedRaw = rawStr.toLowerCase().replace(/\s+/g, ' ');
+        const exactTextMatches = answers.filter(a => {
+            const normText = (a.text || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            return normText && normText === normalizedRaw;
+        });
+        if (exactTextMatches.length > 0) {
+            exactTextMatches.forEach(a => matched.add(a));
+            continue;
+        }
+
+        // 3. Safe substring match only for unambiguous multi-character text (never single letters like "A")
+        if (normalizedRaw.length >= 3 && !answerIdsLower.has(cleanIdLower) && !/^[a-zа-яё0-9]{1,2}[.)]?$/i.test(rawStr)) {
+            const partialMatches = answers.filter(a => {
+                const normText = (a.text || '').trim().toLowerCase().replace(/\s+/g, ' ');
+                return normText && normText.includes(normalizedRaw);
+            });
+            if (partialMatches.length === 1) {
+                matched.add(partialMatches[0]);
+            }
+        }
+    }
+
+    return answers.filter(a => matched.has(a));
 }
 
 async function buildApiParts(q) {
@@ -467,10 +639,9 @@ async function buildApiParts(q) {
 
     const systemPrompt = `You are a precise academic test solver. Rules:
 1. Always answer in the SAME LANGUAGE as the question
-2. For multiple correct answers, list ALL correct options
-3. Return ONLY valid JSON, no markdown fences
-4. If unsure, pick the MOST LIKELY answer
-5. Keep "reason" under 20 words`;
+2. Return ONLY valid JSON, no markdown fences or extra commentary
+3. If unsure, pick the MOST LIKELY answer
+4. Keep "reason" under 20 words`;
 
     if (q.type === 'moodle_dd') {
         const mapPart = await getAnnotatedMap(q.bgImgElement, q.dropzones);
@@ -498,7 +669,10 @@ async function buildApiParts(q) {
             if (ans.imgSrc) { const p = await processImageSource(ans.imgSrc); if (p) { parts.push(p); imgCount++; line += " [Image Attached]"; } }
             optionsText += line + "\n";
         }
-        parts.push({ text: `${systemPrompt}\n\nQuestion: ${q.text}\nOptions:\n${optionsText}\nReturn JSON: {"correct": ["A"], "reason": "short"}` });
+        const selectionRule = q.isMultiSelect
+            ? 'Multiple answers may be correct — list ALL correct option letters in "correct".'
+            : 'Single-choice question — return ONLY ONE correct option letter in "correct".';
+        parts.push({ text: `${systemPrompt}\n${selectionRule}\nUse exact option IDs only (e.g. "A", "B").\n\nQuestion: ${q.text}\nOptions:\n${optionsText}\nReturn JSON: {"correct": ["A"], "reason": "short"}` });
     }
 
     return { parts, imgCount };
@@ -663,22 +837,24 @@ async function processQuestion(q, apiKeys, models, isBatch = false) {
             const current = extractQuestions().find(question => question.platform === 'platonus' && question.questionId === q.questionId);
             if (!current) return false;
             if (isQuestionAnswered(current)) return true;
-            const correctVariants = (result.correct || []).map(id => sourceAnswers.find(answer => answer.id === String(id).trim().toUpperCase())?.variantId).filter(Boolean);
-            if (correctVariants.length !== result.correct?.length) return false;
+            const rawCorrect = Array.isArray(result.correct)
+                ? [...new Set(result.correct.map(id => normalizeChoiceId(id).toUpperCase()).filter(Boolean))]
+                : [];
+            if (!rawCorrect.length) return false;
+            const correctVariants = rawCorrect
+                .map(id => sourceAnswers.find(answer => answer.id === id)?.variantId)
+                .filter(Boolean);
+            if (correctVariants.length !== rawCorrect.length) return false;
             const correct = current.answers.filter(answer => correctVariants.includes(answer.variantId)).map(answer => answer.id);
             if (!correct.length) return false;
             result = { ...result, correct };
-            q.domElement.style.opacity = '1';
+            if (q.domElement) q.domElement.style.opacity = '1';
             current.cacheHit = q.cacheHit;
             q = current;
         }
 
         if (q.domElement) q.domElement.style.opacity = '1';
 
-        let answerLog = "";
-        if (result.pairs) answerLog = "D&D";
-        else if (result.correct) answerLog = result.correct.join(', ');
-        else if (result.answer !== undefined) answerLog = String(result.answer);
         if (model !== 'cache') {
             chrome.runtime.sendMessage({ action: 'log_event', type: 'solve_success', model, meta: { platform: q.platform, cached: false } });
         }
@@ -687,7 +863,7 @@ async function processQuestion(q, apiKeys, models, isBatch = false) {
             success = true;
             if (doMark) {
                 result.pairs.forEach(pair => {
-                    const item = q.answers.find(a => a.id === pair.item);
+                    const item = q.answers.find(a => a.id === normalizeChoiceId(pair.item).toUpperCase());
                     const zone = q.dropzones[pair.zone - 1];
                     if (item && zone) {
                         injectDotMarker(zone, `${item.id} → Зона ${pair.zone}`);
@@ -695,7 +871,7 @@ async function processQuestion(q, apiKeys, models, isBatch = false) {
                 });
             }
             if (!isBatch) { showStatus('✓', 'green'); showStealthNotify(I18N.t('notify.dragDropSolved'), 'success'); }
-        } else if (result && result.answer !== undefined && q.type === 'text_input') {
+        } else if (result && result.answer != null && q.type === 'text_input') {
             success = true;
             if (doClick) await typeAnswer(q.inputElement, String(result.answer));
             if (doMark && result.reason) {
@@ -703,24 +879,12 @@ async function processQuestion(q, apiKeys, models, isBatch = false) {
                 injectDotMarker(container, result.reason);
             }
             if (!isBatch) { showStatus('✓', 'green'); showStealthNotify(I18N.t('notify.textAnswered'), 'success'); }
-        } else if (result && result.correct) {
-            let found = false;
-            q.answers.forEach(ans => {
-                const normalizedText = ans.text?.trim().toLowerCase().replace(/\s+/g, ' ') || '';
-                const isMatch = result.correct.some(c => {
-                    const id = String(c).trim();
-                    if (!id) return false;
-                    if (q.platform === 'platonus') return id === ans.id;
-                    return id === ans.id ||
-                        id.toLowerCase() === ans.id.toLowerCase() ||
-                        normalizedText === id.toLowerCase() ||
-                        normalizedText.includes(id.toLowerCase());
-                });
-                if (isMatch) {
-                    found = true;
-                    if (doClick && !ans.element.checked) ans.element.click();
-                    if (doMark && ans.textElement) injectDotMarker(ans.textElement, result.reason || null);
-                }
+        } else if (result && Array.isArray(result.correct)) {
+            const matchedAnswers = matchChoiceAnswers(q.answers, result.correct, { strictId: q.platform === 'platonus' });
+            const found = matchedAnswers.length > 0;
+            matchedAnswers.forEach(ans => {
+                if (doClick && !ans.element.checked) ans.element.click();
+                if (doMark && ans.textElement) injectDotMarker(ans.textElement, result.reason || null);
             });
             if (!isBatch) {
                 showStatus(found ? '✓' : '?', found ? 'green' : 'orange');
@@ -744,12 +908,24 @@ async function processQuestion(q, apiKeys, models, isBatch = false) {
     }
 }
 
+async function runWithConcurrency(items, worker, limit = BATCH_CONCURRENCY) {
+    const results = new Array(items.length);
+    let cursor = 0;
+    const workerCount = Math.min(Math.max(1, limit), items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (cursor < items.length) {
+            const index = cursor++;
+            results[index] = await worker(items[index], index);
+        }
+    }));
+    return results;
+}
+
 async function start() {
     if (!await checkEnabled()) return;
 
     const storage = await chrome.storage.sync.get(['cfgProModels', 'cfgFastMode']);
-    const local = await chrome.storage.local.get(['geminiApiKeys']);
-    const keys = local.geminiApiKeys || [];
+    const keys = await loadApiKeys();
 
     const models = await getModels(storage.cfgProModels);
     const isPro = !!storage.cfgProModels;
@@ -780,7 +956,7 @@ async function start() {
     const pendingQs = qs.filter(q => !isQuestionAnswered(q));
     const alreadyAnswered = qs.length - pendingQs.length;
     if (!pendingQs.length) {
-        showStealthNotify('Уже отвечено', 'success', 900);
+        showStealthNotify(I18N.t('notify.alreadyAnswered'), 'success', 900);
         hideStatus();
         return { total: qs.length, solved: qs.length, failed: 0, alreadyAnswered: true, allCached: false };
     }
@@ -791,25 +967,35 @@ async function start() {
             return { total: qs.length, solved: alreadyAnswered, failed: pendingQs.length };
         }
         isProcessingBatch = true;
-        console.log(`${DEBUG_PREFIX} Parallel mode: sending ${pendingQs.length} requests simultaneously`);
+        console.log(`${DEBUG_PREFIX} Parallel mode: solving ${pendingQs.length} questions (concurrency=${BATCH_CONCURRENCY})`);
 
         let solvedFlags = [];
         try {
-            solvedFlags = await Promise.all(
-                pendingQs.map((q, i) => {
-                    showStatus(`${alreadyAnswered + i + 1}/${qs.length}`, 'default');
-                    return processQuestion(q, keys, models, true);
-                })
-            );
+            let completed = 0;
+            showStatus(`${alreadyAnswered}/${qs.length}`, 'default');
+            solvedFlags = await runWithConcurrency(pendingQs, async (q) => {
+                const ok = await processQuestion(q, keys, models, true);
+                completed++;
+                showStatus(`${alreadyAnswered + completed}/${qs.length}`, 'default');
+                return ok;
+            }, BATCH_CONCURRENCY);
 
-            const failedQs = pendingQs.filter((q, i) => !solvedFlags[i]);
-            if (failedQs.length) {
-                console.warn(`${DEBUG_PREFIX} Retrying failed questions`, failedQs.map(q => q.number));
-                showStealthNotify(`Повтор ошибок: ${failedQs.length}`, 'warning', 2000);
+            const failedIndices = solvedFlags
+                .map((ok, index) => (ok ? -1 : index))
+                .filter(index => index >= 0);
+
+            if (failedIndices.length && await checkEnabled()) {
+                console.warn(`${DEBUG_PREFIX} Retrying failed questions`, failedIndices.map(index => pendingQs[index].number));
+                showStealthNotify(`Повтор ошибок: ${failedIndices.length}`, 'warning', 2000);
                 await sleep(3000);
-                const retryFlags = await Promise.all(failedQs.map(q => processQuestion(q, keys, models, true)));
-                let retryIdx = 0;
-                solvedFlags = solvedFlags.map(ok => ok || retryFlags[retryIdx++]);
+                const retryFlags = await runWithConcurrency(
+                    failedIndices,
+                    index => processQuestion(pendingQs[index], keys, models, true),
+                    BATCH_CONCURRENCY
+                );
+                failedIndices.forEach((origIndex, retryPos) => {
+                    if (retryFlags[retryPos]) solvedFlags[origIndex] = true;
+                });
             }
         } finally {
             isProcessingBatch = false;
@@ -824,12 +1010,17 @@ async function start() {
     } else {
         let solved = alreadyAnswered;
         for (let i = 0; i < pendingQs.length; i++) {
-            if (qs.length > 1) showStatus(`${i + 1}/${qs.length}`, 'default');
+            if (!await checkEnabled()) break;
+            if (qs.length > 1) showStatus(`${alreadyAnswered + i + 1}/${qs.length}`, 'default');
             if (await processQuestion(pendingQs[i], keys, models, false)) solved++;
         }
-        if (qs.length > 1) showStealthNotify(`${I18N.t('notify.allSolved')}: ${qs.length}`, 'success');
+        const failed = qs.length - solved;
+        if (qs.length > 1) {
+            showStatus(`${solved}/${qs.length}`, failed === 0 ? 'green' : 'orange');
+            showStealthNotify(`${I18N.t('notify.allSolved')}: ${solved}/${qs.length}`, failed === 0 ? 'success' : 'warning');
+        }
         hideStatus();
-        return { total: qs.length, solved, failed: qs.length - solved, alreadyAnswered: false, allCached: pendingQs.every(q => q.cacheHit) };
+        return { total: qs.length, solved, failed, alreadyAnswered: false, allCached: pendingQs.every(q => q.cacheHit) };
     }
 }
 
@@ -1006,7 +1197,8 @@ async function solveAndNext() {
 }
 
 function observePlatonusResults() {
-    if (!document.querySelector('[ng-app="PlatonusApp"]')) return;
+    if (isObservingPlatonusResults || !document.querySelector('[ng-app="PlatonusApp"]')) return;
+    isObservingPlatonusResults = true;
     let timer;
     let running = false;
     let changed = false;
@@ -1080,15 +1272,64 @@ function observePlatonusResults() {
         const block = document.getElementById('questionBlock');
         if (block && records.some(record => block.contains(record.target) || Array.from(record.addedNodes).some(node => node === block || node.contains?.(block)))) schedule();
     });
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+    if (document.body) {
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+    }
     schedule();
 }
 
 async function init() {
-    if (!await checkEnabled()) return;
+    if (window.top !== window) return;
     await I18N.init();
 
-    if (window.top !== window) return;
+    window.addEventListener('keydown', (e) => {
+        if (!e.altKey || e.ctrlKey || e.metaKey) return;
+        if (e.code === HOTKEY_CODE) { e.preventDefault(); start(); }
+        if (e.code === HOTKEY_NEXT_PAGE) { e.preventDefault(); solveAndNext(); }
+    }, true);
+
+    window.addEventListener('click', async (e) => {
+        if (!e.altKey || e.ctrlKey || e.metaKey) return;
+        const el = e.target.closest('.que, .question-wrapper, table.question');
+        if (!el) return;
+        if (!await checkEnabled()) return;
+        e.preventDefault(); e.stopPropagation();
+        const storage = await chrome.storage.sync.get(['cfgProModels', 'cfgFastMode']);
+        const keys = await loadApiKeys();
+        if (!keys.length) {
+            showStealthNotify(I18N.t('notify.noApiKeys'), 'warning');
+            return;
+        }
+        const models = await getModels(storage.cfgProModels);
+        console.log(`${DEBUG_PREFIX} Alt-click solve`, { proModels: !!storage.cfgProModels, models, keysCount: keys.length });
+        const qs = extractQuestions();
+        await preparePlatonusPrefetch(qs, keys, models, storage.cfgProModels && storage.cfgFastMode && keys.length > 0);
+        const q = qs.find(x => x.domElement === el);
+        if (q) processQuestion(q, keys, models);
+    }, true);
+
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'sync' && changes.isEnabled) {
+            isExtensionEnabled = changes.isEnabled.newValue !== false;
+            if (!isExtensionEnabled) {
+                cleanupAIElements();
+            } else {
+                unlockSite();
+                observePlatonusResults();
+            }
+        }
+        if (area === 'sync' && changes.language?.newValue) {
+            I18N.setLang(changes.language.newValue, false);
+        }
+        if ((area === 'sync' && (changes.isEnabled?.newValue === false || changes.cfgProModels || changes.cfgFastMode))
+            || (area === 'local' && changes.geminiApiKeys)) {
+            platonusPrefetchEpoch++;
+            platonusPrefetch?.queue.stop();
+            platonusPrefetch = null;
+        }
+    });
+
+    if (!await checkEnabled()) return;
 
     unlockSite();
     observePlatonusResults();
@@ -1106,41 +1347,6 @@ async function init() {
         await sleep(1000);
         await solveAndNext();
     }
-
-    window.addEventListener('keydown', (e) => {
-        if (e.altKey && e.code === HOTKEY_CODE) { e.preventDefault(); start(); }
-        if (e.altKey && e.code === HOTKEY_NEXT_PAGE) { e.preventDefault(); solveAndNext(); }
-    }, true);
-
-    window.addEventListener('click', async (e) => {
-        if (e.altKey) {
-            const el = e.target.closest('.que, .question-wrapper, table.question');
-            if (el) {
-                e.preventDefault(); e.stopPropagation();
-                const storage = await chrome.storage.sync.get(['cfgProModels', 'cfgFastMode']);
-                const local = await chrome.storage.local.get(['geminiApiKeys']);
-                const models = await getModels(storage.cfgProModels);
-                const keys = local.geminiApiKeys || [];
-                console.log(`${DEBUG_PREFIX} Alt-click solve`, { proModels: !!storage.cfgProModels, models, keysCount: keys.length });
-                const qs = extractQuestions();
-                await preparePlatonusPrefetch(qs, keys, models, storage.cfgProModels && storage.cfgFastMode && keys.length > 0);
-                const q = qs.find(x => x.domElement === el);
-                if (q && keys.length) processQuestion(q, keys, models);
-            }
-        }
-    }, true);
-
-    chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'sync' && changes.isEnabled) {
-            isExtensionEnabled = changes.isEnabled.newValue !== false;
-            if (!isExtensionEnabled) cleanupAIElements();
-        }
-        if ((area === 'sync' && ['isEnabled', 'cfgProModels', 'cfgFastMode'].some(key => changes[key]?.newValue === false)) || (area === 'local' && changes.geminiApiKeys)) {
-            platonusPrefetchEpoch++;
-            platonusPrefetch?.queue.stop();
-            platonusPrefetch = null;
-        }
-    });
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

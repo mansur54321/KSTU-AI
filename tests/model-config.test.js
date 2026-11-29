@@ -8,22 +8,22 @@ const {
     getGenerationConfig
 } = require('../src/config.js');
 
-test('basic mode uses Gemini 3.8 Flash with 3.5 Flash-Lite fallback', () => {
+test('basic mode uses Gemini 4 Hydrogen with 3.5 Flash-Lite fallback', () => {
     assert.deepEqual(selectModels(), [
-        'gemini-3.8-flash',
+        'gemini-4-hydrogen',
         'gemini-3.5-flash-lite'
     ]);
 });
 
-test('pro mode defaults to Gemini 4 Argon', () => {
+test('pro mode defaults to Gemini 4 Neon', () => {
     assert.deepEqual(selectModels({ pro: true }), [
-        'gemini-4-argon'
+        'gemini-4-neon'
     ]);
 });
 
-test('disabling pro mode uses the current Flash family', () => {
+test('disabling pro mode uses Gemini 4 Hydrogen with Flash-Lite fallback', () => {
     assert.deepEqual(selectModels({ pro: false }), [
-        'gemini-3.8-flash',
+        'gemini-4-hydrogen',
         'gemini-3.5-flash-lite'
     ]);
 });
@@ -32,25 +32,33 @@ test('changing the selected pro models does not mutate the config', () => {
     const models = selectModels({ pro: true });
     models.push('test-model');
 
-    assert.deepEqual(CONFIG.MODELS_PRO, ['gemini-4-argon']);
-    assert.deepEqual(selectModels({ pro: true }), ['gemini-4-argon']);
+    assert.deepEqual(CONFIG.MODELS_PRO, ['gemini-4-neon']);
+    assert.deepEqual(selectModels({ pro: true }), ['gemini-4-neon']);
 });
 
-test('Pro fallback uses the current Flash family', () => {
+test('Pro fallback uses Gemini 4 Hydrogen and 3.5 Flash-Lite', () => {
     assert.deepEqual(getFallbackModels(), [
-        'gemini-3.8-flash',
+        'gemini-4-hydrogen',
         'gemini-3.5-flash-lite'
     ]);
 });
 
-test('validation uses the current primary Flash model', () => {
-    assert.equal(CONFIG.VALIDATION_MODEL, 'gemini-3.8-flash');
+test('validation uses Gemini 4 Hydrogen', () => {
+    assert.equal(CONFIG.VALIDATION_MODEL, 'gemini-4-hydrogen');
 });
 
 test('generation config omits deprecated sampling parameters', () => {
     assert.deepEqual(getGenerationConfig(), {
         responseMimeType: 'application/json'
     });
+});
+
+test('timeouts and retry policy expose expected numeric defaults', () => {
+    assert.equal(CONFIG.TIMEOUTS.PRO_MS, 240000);
+    assert.equal(CONFIG.TIMEOUTS.DEFAULT_MS, 120000);
+    assert.equal(CONFIG.RETRY.MAX_ATTEMPTS, 3);
+    assert.equal(CONFIG.RETRY.BASE_DELAY_MS, 1000);
+    assert.equal(CONFIG.RETRY.BACKOFF_MULTIPLIER, 2);
 });
 
 test('stats and cache endpoints use HTTPS', () => {
